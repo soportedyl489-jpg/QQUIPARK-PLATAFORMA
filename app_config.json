@@ -1,0 +1,21 @@
+{
+  "app_name": "Mi Dashboard de Parqueaderos",
+  "company_name": "Mi Empresa S.A.S.",
+  "logo_path": "/mnt/data/assets/logo_placeholder.png",
+  "theme": "light",
+  "paginacion": {
+    "purgados_page_size": 500
+  },
+  "db": {
+    "tipo": "firebird",
+    "host": "127.0.0.1",
+    "puerto": 3050,
+    "ruta": "C:/datos/mi_base.fdb",
+    "usuario": "SYSDBA",
+    "clave": "masterkey"
+  },
+  "otros": {
+    "idioma": "es-CO",
+    "timezone": "America/Bogota"
+  }
+}

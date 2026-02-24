@@ -1,0 +1,195 @@
+# =================================================================
+# MODULO: mod_mensuales.py
+# VERSIÓN: 2026.01.16 - Full CRUD Edition (Editor Completo)
+# =================================================================
+import threading
+import pandas as pd
+import os
+from datetime import datetime, date
+import customtkinter as ctk
+from tkinter import ttk, messagebox, filedialog
+from db_config import conectar_firebird
+
+# --- CONFIGURACIÓN DE BASE DE DATOS ---
+TABLA_MENSUALES = "TB$MENSUALES"
+COLS_NUMERICAS = ["MEN_VALOR", "MEN_HORAS", "MEN_RENOVAR_0", "MEN_RENOVAR0"]
+COLS_FECHAS = ["MEN_DESDE", "MEN_HASTA"]
+COL_FULL = [
+    "MEN_NOMBRE", "MEN_DIRECCION", "MEN_TELEFONO", "MEN_ID", "MEN_PLACA",
+    "MEN_DESDE", "MEN_HASTA", "MEN_FAC_NUMERO", "MEN_VIP", "MEN_LOTE",
+    "MEN_VALOR", "MEN_HORARIO", "MEN_DOCUMENTO", "MEN_EMAIL"
+]
+
+def sanitizar_para_firebird(valor, columna):
+    val_str = str(valor).strip()
+    if val_str in ["", "nan", "None", "NaN"]:
+        if columna == "MEN_LOTE": return None
+        if columna in COLS_NUMERICAS: return 0
+        if columna in COLS_FECHAS: return None
+        return " "
+    if columna in COLS_NUMERICAS:
+        try: return float(val_str.replace(",", ""))
+        except: return 0
+    return val_str
+
+class MensualesModule(ctk.CTkFrame):
+    def __init__(self, parent, app):
+        super().__init__(parent, fg_color="#F1F5F9", corner_radius=0)
+        self.app = app
+        self._load_gen = 0
+        self.db_conn = None
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(2, weight=1)
+        self._build_ui()
+        self.after(500, self._cargar_async)
+
+    def get_db_connection(self):
+        try:
+            if self.db_conn is None or self.db_conn.closed:
+                self.db_conn = conectar_firebird(self.app.current_sede)
+            return self.db_conn
+        except: return None
+
+    def _build_ui(self):
+        # 1. HEADER - BOTONES
+        header = ctk.CTkFrame(self, fg_color="white", height=75, corner_radius=0, border_width=1, border_color="#E2E8F0")
+        header.grid(row=0, column=0, sticky="ew")
+        ctk.CTkLabel(header, text="Abonados Mensuales", font=("Inter", 22, "bold"), text_color="#0F172A").pack(side="left", padx=25)
+
+        btn_area = ctk.CTkFrame(header, fg_color="transparent")
+        btn_area.pack(side="right", padx=15)
+        b_s = {"font": ("Inter", 11, "bold"), "height": 34, "corner_radius": 8}
+        
+        ctk.CTkButton(btn_area, text="✚ NUEVO", width=85, fg_color="#2563EB", **b_s).pack(side="left", padx=2)
+        ctk.CTkButton(btn_area, text="✎ EDITAR", width=85, fg_color="#4F46E5", **b_s, command=self._abrir_editor_completo).pack(side="left", padx=2)
+        ctk.CTkButton(btn_area, text="📥 IMPORTAR", width=105, fg_color="#10B981", **b_s, command=self._import_excel_inteligente).pack(side="left", padx=2)
+        ctk.CTkButton(btn_area, text="📊 REPORTE", width=95, fg_color="#F59E0B", **b_s, command=self._generar_reporte).pack(side="left", padx=2)
+        ctk.CTkButton(btn_area, text="🔄", width=40, fg_color="#E2E8F0", text_color="#475569", **b_s, command=self._cargar_async).pack(side="left", padx=2)
+
+        # 2. FILTROS
+        f_zone = ctk.CTkFrame(self, fg_color="transparent")
+        f_zone.grid(row=1, column=0, sticky="ew", padx=25, pady=15)
+        self.search_var = ctk.StringVar()
+        self.search_var.trace_add("write", lambda *a: self._cargar_async())
+        ctk.CTkEntry(f_zone, textvariable=self.search_var, placeholder_text="🔍 Buscar nombre o placa...", height=45, fg_color="white").pack(side="left", fill="x", expand=True)
+        
+        self.filter_type = ctk.StringVar(value="TODOS")
+        ctk.CTkComboBox(f_zone, values=["TODOS", "VIP", "PAGO"], variable=self.filter_type, command=lambda e: self._cargar_async(), width=140, height=45).pack(side="left", padx=10)
+        self.lbl_contador = ctk.CTkLabel(f_zone, text="0", font=("Consolas", 18, "bold"), text_color="#4338CA", fg_color="#EEF2FF", corner_radius=10, width=120, height=45)
+        self.lbl_contador.pack(side="right")
+
+        # 3. TABLA
+        self.table_bg = ctk.CTkFrame(self, fg_color="white", corner_radius=15)
+        self.table_bg.grid(row=2, column=0, padx=25, pady=(0, 25), sticky="nsew")
+        self.tree = ttk.Treeview(self.table_bg, columns=["ID", "NOMBRE", "PLACA", "VENCIMIENTO", "TIPO", "VALOR"], show="headings")
+        for c in ["ID", "NOMBRE", "PLACA", "VENCIMIENTO", "TIPO", "VALOR"]: self.tree.heading(c, text=c); self.tree.column(c, anchor="center")
+        self.tree.column("NOMBRE", width=280, anchor="w")
+        self.tree.pack(fill="both", expand=True, padx=15, pady=15)
+
+    def _abrir_editor_completo(self):
+        selected = self.tree.selection()
+        if not selected:
+            messagebox.showwarning("Atención", "Seleccione un registro para editar.")
+            return
+        
+        id_reg = self.tree.item(selected[0])['values'][0]
+        conn = self.get_db_connection()
+        cur = conn.cursor()
+        cur.execute(f"SELECT {','.join(COL_FULL)} FROM {TABLA_MENSUALES} WHERE MEN_ID = ?", (id_reg,))
+        row = cur.fetchone()
+        
+        # Ventana Emergente
+        pop = ctk.CTkToplevel(self)
+        pop.title("Editor de Abonado")
+        pop.geometry("600x700")
+        pop.grab_set()
+
+        scroll_frame = ctk.CTkScrollableFrame(pop, fg_color="transparent")
+        scroll_frame.pack(fill="both", expand=True, padx=20, pady=20)
+
+        entries = {}
+        for i, col in enumerate(COL_FULL):
+            ctk.CTkLabel(scroll_frame, text=f"{col}:", font=("Inter", 11, "bold")).pack(anchor="w", pady=(5,0))
+            ent = ctk.CTkEntry(scroll_frame, width=500)
+            val = row[i] if row[i] is not None else ""
+            ent.insert(0, str(val))
+            ent.pack(pady=(0, 5))
+            entries[col] = ent
+
+        def guardar():
+            try:
+                set_clause = ", ".join([f"{col} = ?" for col in COL_FULL])
+                vals = [sanitizar_para_firebird(entries[col].get(), col) for col in COL_FULL]
+                vals.append(id_reg) # Para el WHERE
+                
+                cur.execute(f"UPDATE {TABLA_MENSUALES} SET {set_clause} WHERE MEN_ID = ?", vals)
+                conn.commit()
+                pop.destroy()
+                self._cargar_async()
+                messagebox.showinfo("Éxito", "Registro actualizado correctamente.")
+            except Exception as e: messagebox.showerror("Error", str(e))
+
+        ctk.CTkButton(pop, text="GUARDAR TODOS LOS CAMBIOS", fg_color="#10B981", height=45, command=guardar).pack(pady=20)
+
+    def _import_excel_inteligente(self):
+        path = filedialog.askopenfilename(filetypes=[("Excel", "*.xlsx")])
+        if not path: return
+        pop = ctk.CTkToplevel(self); pop.geometry("400x200"); pop.grab_set()
+        prog = ctk.CTkProgressBar(pop, width=300); prog.set(0); prog.pack(pady=30)
+        lbl_p = ctk.CTkLabel(pop, text="0%"); lbl_p.pack()
+
+        def worker():
+            try:
+                df = pd.read_excel(path).fillna("")
+                df.columns = [c.upper().strip() for c in df.columns]
+                total = len(df); conn = self.get_db_connection(); cur = conn.cursor()
+                for i, row in df.iterrows():
+                    cols_p = [c for c in COL_FULL if c in df.columns]
+                    vals = [sanitizar_para_firebird(row[c], c) for c in cols_p]
+                    cur.execute(f"INSERT INTO {TABLA_MENSUALES} ({','.join(cols_p)}) VALUES ({','.join(['?']*len(vals))})", vals)
+                    self.after(0, lambda p=(i+1)/total: [prog.set(p), lbl_p.configure(text=f"{int(p*100)}%")])
+                conn.commit()
+                self.after(0, lambda: [pop.destroy(), self._cargar_async(), messagebox.showinfo("Éxito", "Importado")])
+            except Exception as e: self.after(0, lambda: messagebox.showerror("Error", str(e)))
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _generar_reporte(self):
+        try:
+            conn = self.get_db_connection()
+            df = pd.read_sql(f"SELECT * FROM {TABLA_MENSUALES}", conn)
+            ruta = os.path.join(os.path.expanduser("~"), "Documents", "Reporte_Completo.xlsx")
+            df.to_excel(ruta, index=False); os.startfile(ruta)
+        except Exception as e: messagebox.showerror("Error", str(e))
+
+    def _cargar_async(self):
+        self._load_gen += 1; gen = self._load_gen
+        def worker():
+            try:
+                conn = self.get_db_connection(); cur = conn.cursor()
+                q = self.search_var.get().upper().strip()
+                t = self.filter_type.get()
+                conds = []
+                if q: conds.append(f"(UPPER(MEN_NOMBRE) CONTAINING '{q}' OR UPPER(MEN_PLACA) CONTAINING '{q}')")
+                if t == "VIP": conds.append("MEN_VIP = 'S'")
+                elif t == "PAGO": conds.append("(MEN_VIP IS NULL OR MEN_VIP <> 'S')")
+                where = " WHERE " + " AND ".join(conds) if conds else ""
+                cur.execute(f"SELECT COUNT(*) FROM {TABLA_MENSUALES}{where}")
+                total = cur.fetchone()[0]
+                cur.execute(f"SELECT FIRST 500 MEN_ID, MEN_NOMBRE, MEN_PLACA, MEN_HASTA, MEN_VIP, MEN_VALOR FROM {TABLA_MENSUALES}{where} ORDER BY MEN_NOMBRE")
+                rows = cur.fetchall()
+                self.after(0, lambda: self._update_ui(rows, total, gen))
+            except: pass
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _update_ui(self, rows, total, gen):
+        if gen != self._load_gen: return
+        self.tree.delete(*self.tree.get_children())
+        for r in rows:
+            f_venc = r[3].strftime("%Y-%m-%d") if isinstance(r[3], (datetime, date)) else str(r[3])
+            tipo = "⭐ VIP" if str(r[4]).strip() == "S" else "PAGO"
+            self.tree.insert("", "end", values=[r[0], r[1], r[2], f_venc, tipo, f"$ {r[5]:,.0f}"])
+        self.lbl_contador.configure(text=str(total))
+
+# =================================================================
+# FIN DEL CÓDIGO
+# =================================================================

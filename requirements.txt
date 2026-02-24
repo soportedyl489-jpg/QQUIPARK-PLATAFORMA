@@ -1,0 +1,5 @@
+customtkinter
+pillow
+fdb
+openpyxl
+tkcalendar

@@ -1,0 +1,20 @@
+{
+    "enabled": true,
+    "license_code": "LICENCIA_EJEMPLO_123",
+    "ftp": {
+        "enabled": false,
+        "host": "ftp.tuservidor.com",
+        "port": 21,
+        "user": "usuario",
+        "password": "clave",
+        "base_dir": "/equipark_logs"
+    },
+    "onedrive": {
+        "enabled": false,
+        "tenant_id": "TU_TENANT_ID",
+        "client_id": "TU_CLIENT_ID",
+        "client_secret": "TU_CLIENT_SECRET",
+        "drive": "me",
+        "base_folder": "EquiparkLogs"
+    }
+}
